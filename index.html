@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ブロック崩し（5レベル）</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif; }
+  .neon-text { text-shadow: 0 0 6px #ff2bd6, 0 0 12px #ff2bd6; }
+  .neon-cyan { text-shadow: 0 0 6px #22d3ee, 0 0 12px #22d3ee; }
+  canvas { image-rendering: pixelated; touch-action: none; }
+  .scanlines::before {
+    content: "";
+    position: absolute; inset: 0;
+    background: repeating-linear-gradient(0deg, rgba(255,255,255,0.04) 0 1px, transparent 1px 3px);
+    pointer-events: none; border-radius: 0.75rem;
+  }
+</style>
+</head>
+<body class="bg-black text-zinc-100 min-h-screen">
+  <header class="bg-gradient-to-r from-fuchsia-700 via-purple-700 to-cyan-600 py-6 shadow-lg">
+    <div class="max-w-4xl mx-auto px-4">
+      <h1 class="text-3xl md:text-4xl font-black tracking-widest neon-text">BRICK BREAKER</h1>
+      <p class="text-sm md:text-base text-zinc-100/90 mt-1">ブロック崩し ・ 5レベル ・ レトロアーケード</p>
+    </div>
+  </header>
+
+  <main class="max-w-4xl mx-auto px-3 md:px-6 py-6">
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4 text-center">
+      <div class="bg-zinc-900 rounded-lg p-3 border border-fuchsia-500/40 shadow">
+        <div class="text-xs text-fuchsia-300">SCORE</div>
+        <div id="score" class="text-2xl font-mono neon-text">0</div>
+      </div>
+      <div class="bg-zinc-900 rounded-lg p-3 border border-yellow-400/40 shadow">
+        <div class="text-xs text-yellow-300">HIGH</div>
+        <div id="high" class="text-2xl font-mono text-yellow-300">0</div>
+      </div>
+      <div class="bg-zinc-900 rounded-lg p-3 border border-emerald-400/40 shadow">
+        <div class="text-xs text-emerald-300">LEVEL</div>
+        <div id="level" class="text-2xl font-mono text-emerald-300">1 / 5</div>
+      </div>
+      <div class="bg-zinc-900 rounded-lg p-3 border border-rose-400/40 shadow">
+        <div class="text-xs text-rose-300">LIFE</div>
+        <div id="life" class="text-2xl font-mono text-rose-300">♥♥♥</div>
+      </div>
+      <div class="bg-zinc-900 rounded-lg p-3 border border-cyan-400/40 shadow col-span-2 md:col-span-1">
+        <div class="text-xs text-cyan-300">STATE</div>
+        <div id="state" class="text-lg font-mono text-cyan-300 neon-cyan">READY</div>
+      </div>
+    </section>
+
+    <div class="relative scanlines bg-black rounded-xl border-2 border-fuchsia-500/40 shadow-[0_0_40px_-10px_#d946ef] overflow-hidden">
+      <canvas id="game" width="640" height="480" class="w-full block bg-black" aria-label="ブロック崩しゲーム画面"></canvas>
+    </div>
+
+    <section class="mt-4 flex flex-wrap gap-2 justify-center">
+      <button id="btn-start" class="px-5 py-2 rounded-lg bg-gradient-to-r from-fuchsia-600 to-pink-600 font-bold shadow hover:brightness-110" aria-label="ゲーム開始">START</button>
+      <button id="btn-pause" class="px-5 py-2 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 font-bold shadow hover:brightness-110" aria-label="一時停止 (Spaceキー)">PAUSE (Space)</button>
+      <button id="btn-reset" class="px-5 py-2 rounded-lg bg-zinc-800 border border-zinc-600 font-bold hover:bg-zinc-700" aria-label="リセット">RESET</button>
+    </section>
+
+    <section class="mt-6 bg-zinc-900/70 rounded-xl p-4 text-sm leading-relaxed border border-zinc-700">
+      <h2 class="text-fuchsia-300 font-bold mb-2">操作方法</h2>
+      <ul class="list-disc list-inside space-y-1 text-zinc-300">
+        <li>マウス移動・矢印キー（←→）・タッチドラッグ でパドル操作</li>
+        <li><kbd class="px-1.5 py-0.5 bg-zinc-800 rounded border border-zinc-600">Space</kbd> で一時停止/再開</li>
+        <li>ブロックを全消しで次レベルへ。レベル毎にボール速度UP・配列複雑化。</li>
+        <li>ライフは3。0になるとゲームオーバー。ハイスコアは自動保存されます。</li>
+      </ul>
+      <p id="empty-hint" class="mt-3 text-zinc-500 italic">STARTを押してゲームを開始してください。</p>
+    </section>
+  </main>
+
+<script>
+(function(){
+  const STORAGE_KEY = 'app-factory-131-brick-breaker-v1';
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const $score = document.getElementById('score');
+  const $high  = document.getElementById('high');
+  const $level = document.getElementById('level');
+  const $life  = document.getElementById('life');
+  const $state = document.getElementById('state');
+  const $hint  = document.getElementById('empty-hint');
+
+  const COLORS = ['#ef4444','#f97316','#eab308','#22c55e','#3b82f6'];
+
+  let state = { running:false, paused:false, level:1, score:0, lives:3, high:0 };
+  let paddle = { x: W/2-50, y: H-30, w:100, h:12, speed:8, dir:0 };
+  let ball   = { x: W/2, y: H-50, r:8, vx:4, vy:-4, glued:true };
+  let bricks = [];
+
+  function loadHigh(){
+    try{
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if(raw){ const d = JSON.parse(raw); state.high = d.high||0; }
+    }catch(e){}
+  }
+  function saveHigh(){
+    try{ localStorage.setItem(STORAGE_KEY, JSON.stringify({high:state.high})); }catch(e){}
+  }
+
+  function buildBricks(level){
+    bricks = [];
+    const cols = 8;
+    const rows = Math.min(5 + Math.floor((level-1)/2), 8);
+    const bw = (W - 40) / cols - 4;
+    const bh = 20;
+    const offX = 20, offY = 50;
+    for(let r=0; r<rows; r++){
+      for(let c=0; c<cols; c++){
+        // 複雑化: レベルに応じてランダム抜け＋耐久ブロック
+        const skipChance = (level-1) * 0.06;
+        if (Math.random() < skipChance) continue;
+        const hp = (level >= 3 && Math.random() < 0.18 + level*0.04) ? 2 : 1;
+        bricks.push({
+          x: offX + c*(bw+4),
+          y: offY + r*(bh+4),
+          w: bw, h: bh,
+          color: COLORS[r % COLORS.length],
+          hp
+        });
+      }
+    }
+  }
+
+  function resetBall(){
+    ball.x = paddle.x + paddle.w/2;
+    ball.y = paddle.y - ball.r - 1;
+    const sp = 4 + (state.level-1)*0.6;
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    ball.vx = sp * 0.6 * dir;
+    ball.vy = -sp;
+    ball.glued = true;
+  }
+
+  function newGame(){
+    state.running = true; state.paused = false;
+    state.level = 1; state.score = 0; state.lives = 3;
+    paddle.x = W/2 - paddle.w/2;
+    buildBricks(1);
+    resetBall();
+    updateHUD();
+    $hint.classList.add('hidden');
+  }
+
+  function nextLevel(){
+    state.level++;
+    if(state.level > 5){
+      state.running = false;
+      $state.textContent = 'CLEAR ALL!';
+      checkHigh();
+      return;
+    }
+    buildBricks(state.level);
+    resetBall();
+    updateHUD();
+    $state.textContent = `LEVEL ${state.level}`;
+  }
+
+  function loseLife(){
+    state.lives--;
+    if(state.lives <= 0){
+      state.running = false;
+      $state.textContent = 'GAME OVER';
+      checkHigh();
+    }else{
+      resetBall();
+    }
+    updateHUD();
+  }
+
+  function checkHigh(){
+    if(state.score > state.high){
+      state.high = state.score;
+      saveHigh();
+      updateHUD();
+    }
+  }
+
+  function updateHUD(){
+    $score.textContent = state.score;
+    $high.textContent  = state.high;
+    $level.textContent = `${state.level} / 5`;
+    $life.textContent  = '♥'.repeat(Math.max(state.lives,0)) || '—';
+  }
+
+  // 入力
+  const keys = {};
+  document.addEventListener('keydown', e=>{
+    keys[e.key]=true;
+    if(e.key===' '){ e.preventDefault(); togglePause(); }
+  });
+  document.addEventListener('keyup', e=>{ keys[e.key]=false; });
+
+  canvas.addEventListener('mousemove', e=>{
+    const r = canvas.getBoundingClientRect();
+    const x = (e.clientX - r.left) * (W/r.width);
+    paddle.x = Math.max(0, Math.min(W-paddle.w, x - paddle.w/2));
+  });
+  canvas.addEventListener('touchmove', e=>{
+    e.preventDefault();
+    const t = e.touches[0]; if(!t) return;
+    const r = canvas.getBoundingClientRect();
+    const x = (t.clientX - r.left) * (W/r.width);
+    paddle.x = Math.max(0, Math.min(W-paddle.w, x - paddle.w/2));
+  }, {passive:false});
+  canvas.addEventListener('click', ()=>{ if(ball.glued) ball.glued=false; });
+  canvas.addEventListener('touchstart', e=>{ if(ball.glued) ball.glued=false; });
+
+  document.getElementById('btn-start').onclick = ()=>{ newGame(); $state.textContent='PLAY'; };
+  document.getElementById('btn-pause').onclick = togglePause;
+  document.getElementById('btn-reset').onclick = ()=>{
+    state.running=false; state.paused=false;
+    $state.textContent='READY';
+    $hint.classList.remove('hidden');
+    bricks=[]; ball.glued=true; updateHUD(); draw();
+  };
+
+  function togglePause(){
+    if(!state.running) return;
+    state.paused = !state.paused;
+    $state.textContent = state.paused ? 'PAUSE' : 'PLAY';
+  }
+
+  function step(){
+    if(!state.running || state.paused) return;
+    // キーボード操作
+    if(keys['ArrowLeft'])  paddle.x = Math.max(0, paddle.x - paddle.speed);
+    if(keys['ArrowRight']) paddle.x = Math.min(W-paddle.w, paddle.x + paddle.speed);
+
+    if(ball.glued){
+      ball.x = paddle.x + paddle.w/2;
+      ball.y = paddle.y - ball.r - 1;
+      return;
+    }
+
+    ball.x += ball.vx; ball.y += ball.vy;
+
+    // 壁
+    if(ball.x < ball.r){ ball.x = ball.r; ball.vx *= -1; }
+    if(ball.x > W-ball.r){ ball.x = W-ball.r; ball.vx *= -1; }
+    if(ball.y < ball.r){ ball.y = ball.r; ball.vy *= -1; }
+    if(ball.y > H+ball.r){ loseLife(); return; }
+
+    // パドル
+    if(ball.y + ball.r >= paddle.y &&
+       ball.y + ball.r <= paddle.y + paddle.h + 4 &&
+       ball.x >= paddle.x && ball.x <= paddle.x + paddle.w &&
+       ball.vy > 0){
+      ball.y = paddle.y - ball.r;
+      const hit = (ball.x - (paddle.x + paddle.w/2)) / (paddle.w/2); // -1..1
+      const speed = Math.hypot(ball.vx, ball.vy);
+      const ang = hit * (Math.PI/3); // -60..60°
+      ball.vx = Math.sin(ang) * speed;
+      ball.vy = -Math.abs(Math.cos(ang) * speed);
+    }
+
+    // ブロック
+    for(let i=0; i<bricks.length; i++){
+      const b = bricks[i];
+      if(ball.x + ball.r > b.x && ball.x - ball.r < b.x+b.w &&
+         ball.y + ball.r > b.y && ball.y - ball.r < b.y+b.h){
+        // 法線判定
+        const prevX = ball.x - ball.vx, prevY = ball.y - ball.vy;
+        const fromLeft   = prevX + ball.r <= b.x;
+        const fromRight  = prevX - ball.r >= b.x+b.w;
+        const fromTop    = prevY + ball.r <= b.y;
+        const fromBottom = prevY - ball.r >= b.y+b.h;
+        if(fromLeft || fromRight) ball.vx *= -1;
+        else if(fromTop || fromBottom) ball.vy *= -1;
+        else ball.vy *= -1;
+
+        b.hp--;
+        state.score += 10 * state.level;
+        if(b.hp <= 0){ bricks.splice(i,1); }
+        updateHUD();
+        break;
+      }
+    }
+
+    if(bricks.length === 0){ nextLevel(); }
+  }
+
+  function draw(){
+    // 背景
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0,0,W,H);
+
+    // グリッド光
+    ctx.strokeStyle = 'rgba(217,70,239,0.06)';
+    ctx.lineWidth = 1;
+    for(let x=0; x<W; x+=32){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for(let y=0; y<H; y+=32){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+    // ブロック
+    for(const b of bricks){
+      ctx.fillStyle = b.color;
+      ctx.shadowColor = b.color; ctx.shadowBlur = 8;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      if(b.hp >= 2){
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.fillRect(b.x, b.y, b.w, 3);
+      }
+      ctx.shadowBlur = 0;
+    }
+
+    // パドル
+    const grd = ctx.createLinearGradient(paddle.x, 0, paddle.x+paddle.w, 0);
+    grd.addColorStop(0,'#22d3ee'); grd.addColorStop(1,'#a855f7');
+    ctx.fillStyle = grd;
+    ctx.shadowColor = '#22d3ee'; ctx.shadowBlur = 14;
+    ctx.fillRect(paddle.x, paddle.y, paddle.w, paddle.h);
+    ctx.shadowBlur = 0;
+
+    // ボール
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+    ctx.fillStyle = '#fef3c7';
+    ctx.shadowColor = '#facc15'; ctx.shadowBlur = 18;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    if(!state.running){
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#f0abfc';
+      ctx.font = 'bold 28px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(state.score>0 ? `SCORE ${state.score}` : 'PRESS START', W/2, H/2);
+      ctx.font = '14px monospace';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText('Click / Tap to release ball', W/2, H/2 + 28);
+    } else if(state.paused){
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#22d3ee';
+      ctx.font = 'bold 32px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('PAUSE', W/2, H/2);
+    }
+  }
+
+  function loop(){
+    step(); draw();
+    requestAnimationFrame(loop);
+  }
+
+  loadHigh(); updateHUD(); draw(); loop();
+})();
+</script>
+</body>
+</html>
